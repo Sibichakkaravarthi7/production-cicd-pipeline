@@ -1,0 +1,79 @@
+name: Verify and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - run: |
+          terraform -chdir=infra fmt -check
+          terraform -chdir=infra init -backend=false -lockfile=readonly
+          terraform -chdir=infra validate
+      - name: Smoke test container and validate manifests
+        run: |
+          bash -n deploy.sh
+          docker build --build-arg REVISION="$GITHUB_SHA" -t monitor:test .
+          docker run -d --rm --name probe --read-only -p 127.0.0.1:18080:8080 monitor:test
+          trap 'docker stop probe' EXIT
+          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/api/release | jq -e --arg rev "$GITHUB_SHA" '.ready and .revision == $rev'
+          docker run --rm -v "$PWD/k8s:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary /manifests
+      - if: github.event_name != 'pull_request' && vars.GCP_PROJECT != ''
+        run: docker save monitor:test | gzip > monitor.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && vars.GCP_PROJECT != ''
+        with:
+          name: image
+          path: monitor.tar.gz
+          retention-days: 1
+  release:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_PROJECT != ''
+    concurrency: release-production
+    environment: production
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev
+      PROJECT: ${{ vars.GCP_PROJECT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+      - run: docker load -i monitor.tar.gz
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Publish the tested image by digest
+        run: |
+          gcloud auth configure-docker "$REGISTRY" --quiet
+          path="$REGISTRY/$PROJECT/releases/monitor"
+          docker tag monitor:test "$path:$GITHUB_SHA"
+          docker push "$path:$GITHUB_SHA"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$path:$GITHUB_SHA")
+          [[ "$digest" == "$path@sha256:"* ]]
+          echo "IMAGE=$digest" >> "$GITHUB_ENV"
+      - uses: google-github-actions/get-gke-credentials@v3
+        with:
+          cluster_name: release-lab
+          location: ${{ vars.GCP_REGION }}
+          project_id: ${{ vars.GCP_PROJECT }}
+      - run: bash deploy.sh

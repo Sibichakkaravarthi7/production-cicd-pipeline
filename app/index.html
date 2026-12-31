@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Release monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101519;color:#eaf4f3;font:16px/1.6 system-ui,sans-serif}
+main{width:min(90%,780px);margin:10vh auto}header,footer,dl{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+header{padding-bottom:1rem;border-bottom:1px solid #384445}h1{font-size:clamp(2rem,6vw,3.7rem);letter-spacing:-.06em;line-height:1.1;margin:3rem 0 1rem}h2{margin:0;font-size:1rem}
+b{color:#a6f4c9}dt,small,p{color:#b7c6cd}dl{background:#192126;padding:1.5rem;border-radius:16px;margin:2rem 0}dd{margin:0;font:1.05rem/2 monospace;overflow-wrap:anywhere}
+button{border:none;background:#b0f2cc;color:#132a22;padding:.85rem 1.2rem;border-radius:30px;font-weight:700;cursor:pointer}
+#samples{display:flex;gap:5px;align-items:end;height:70px;margin:1rem 0}i{background:#69dca5;flex:1;border-radius:4px}i.bad{background:#ff9b78}
+</style></head>
+<body><main><header><strong>Release monitor</strong><b id="status" role="status">Connecting…</b></header>
+<h1>Which build is live?</h1><p>Each check shows the instance that answered this request.</p>
+<dl><div><dt>Commit</dt><dd id="revision">—</dd></div><div><dt>Pod</dt><dd id="pod">—</dd></div><div><dt>Uptime</dt><dd id="uptime">—</dd></div></dl>
+<h2>Response time</h2><div id="samples" aria-hidden="true"></div>
+<footer><small id="time">Waiting for first sample</small><button type="button">Check again</button></footer>
+</main><script>
+const el = id => document.getElementById(id);
+const button = document.querySelector('button');
+async function check(){
+  if(button.disabled || document.hidden) return;
+  button.disabled=true;
+  const start=performance.now(), bar=document.createElement('i');
+  try {
+    const response=await fetch('/api/release',{signal:AbortSignal.timeout(4000)});
+    if(!response.ok)throw Error();
+    const {revision,pod,uptime,ready}=await response.json();
+    el('revision').textContent=revision.slice(0,12);
+    el('pod').textContent=pod;
+    el('uptime').textContent=uptime+' s';
+    el('status').textContent=ready?'● Ready':'◌ Draining';
+    const ms=Math.round(performance.now()-start);
+    bar.style.height=Math.min(100,Math.max(6,ms/5))+'%';
+    el('time').textContent=ms+' ms · '+new Date().toLocaleTimeString();
+  }catch{
+    el('status').textContent='Unavailable';
+    el('time').textContent='Check failed · last successful build shown';
+    bar.className='bad';bar.style.height='100%';
+  }finally{
+    el('samples').append(bar);
+    if(el('samples').children.length>30)el('samples').firstChild.remove();
+    button.disabled=false;
+  }
+}
+button.onclick=check; check(); setInterval(check,5000);
+</script></body></html>

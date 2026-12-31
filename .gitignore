@@ -1,0 +1,15 @@
+node_modules/
+.env*
+*.tfvars
+*.tfstate*
+.terraform/
+*.tfplan
+*.zip
+crash.log
+gha-creds-*.json
+kubeconfig-*
+.DS_Store
+*.db*
+*.log
+*.pem
+*.key
