@@ -29,7 +29,8 @@ jobs:
           docker build --build-arg REVISION="$GITHUB_SHA" -t monitor:test .
           docker run -d --rm --name probe --read-only -p 127.0.0.1:18080:8080 monitor:test
           trap 'docker stop probe' EXIT
-          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/api/release | jq -e --arg rev "$GITHUB_SHA" '.ready and .revision == $rev'
+          curl --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 -fsS http://127.0.0.1:18080/readyz -o /dev/null || { docker logs probe; exit 1; }
+          curl -fsS http://127.0.0.1:18080/api/release | jq -e --arg rev "$GITHUB_SHA" '.ready and .revision == $rev'
           docker run --rm -v "$PWD/k8s:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary /manifests
       - if: github.event_name != 'pull_request' && vars.GCP_PROJECT != ''
         run: docker save monitor:test | gzip > monitor.tar.gz
@@ -68,7 +69,7 @@ jobs:
           path="$REGISTRY/$PROJECT/releases/monitor"
           docker tag monitor:test "$path:$GITHUB_SHA"
           docker push "$path:$GITHUB_SHA"
-          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$path:$GITHUB_SHA")
+          digest=$(docker inspect --format='{{json .RepoDigests}}' "$path:$GITHUB_SHA" | jq -er --arg prefix "$path@" 'map(select(startswith($prefix))) | first')
           [[ "$digest" == "$path@sha256:"* ]]
           echo "IMAGE=$digest" >> "$GITHUB_ENV"
       - uses: google-github-actions/get-gke-credentials@v3
