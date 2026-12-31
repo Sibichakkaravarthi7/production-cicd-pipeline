@@ -1,0 +1,39 @@
+name: Verify portfolio labs
+on:
+  push:
+    paths: ['examples/**', '.github/workflows/portfolio-labs.yml']
+  pull_request:
+    paths: ['examples/**', '.github/workflows/portfolio-labs.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test examples/automated-devsecops-pipeline/gate.test.mjs
+      - uses: azure/setup-helm@v4.3.0
+      - run: helm lint examples/kubernetes-microservices
+      - run: helm template demo examples/kubernetes-microservices > /tmp/rendered.yaml
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform -chdir=examples/cloud-infrastructure-monitoring init -backend=false
+      - run: terraform -chdir=examples/cloud-infrastructure-monitoring validate
+      - run: docker compose -f examples/cloud-infrastructure-monitoring/compose.yaml config --quiet
+        env:
+          GRAFANA_ADMIN_PASSWORD: validation-only
+      - uses: aquasecurity/trivy-action@0.33.1
+        with:
+          scan-type: config
+          scan-ref: examples/kubernetes-microservices
+          format: json
+          output: trivy.json
+          exit-code: '0'
+      - run: node examples/automated-devsecops-pipeline/gate.mjs trivy.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-report
+          path: trivy.json
